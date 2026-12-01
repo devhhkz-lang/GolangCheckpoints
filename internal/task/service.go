@@ -1,6 +1,7 @@
 package task
 
 import (
+	"context"
 	"fmt"
 	"sync"
 )
@@ -25,10 +26,16 @@ func NewService(store Store, processor Processor) *Service {
 func (s *Service) CreateTask(input string) (*Task, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.createTask(input, StatusPending)
+}
+
+// createTask вызывается под s.mu.
+func (s *Service) createTask(input string, status Status) (*Task, error) {
 	t, err := NewTask(fmt.Sprintf("task-%d", s.nextID+1), input)
 	if err != nil {
 		return nil, err
 	}
+	t.Status = status
 	if err := s.store.Create(t); err != nil {
 		return nil, err
 	}
@@ -58,17 +65,24 @@ func (s *Service) ListTasks() []*Task {
 // чтобы состояние отражало реальный ход работы.
 // Повторная обработка уже обработанной задачи вернёт ошибку перехода.
 func (s *Service) ProcessTask(id string) (*Task, error) {
-	return s.processTask(id, StatusPending)
+	return s.processTask(context.Background(), id, StatusPending)
 }
 
-func (s *Service) processTask(id string, from Status) (*Task, error) {
+func (s *Service) processTask(ctx context.Context, id string, from Status) (*Task, error) {
 	t, err := s.startTask(id, from)
 	if err != nil {
 		return nil, err
 	}
 
 	// Обработчики работают параллельно, пока блокировки свободны.
-	result, procErr := s.processor.Process(t.Input)
+	result, procErr := s.analyze(ctx, t.Input)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Учитываем отмену вплоть до принятия решения о финальном статусе.
+	if err := ctx.Err(); err != nil {
+		procErr = err
+	}
 	if procErr != nil {
 		if err := t.Fail(); err != nil {
 			return nil, err
@@ -78,8 +92,6 @@ func (s *Service) processTask(id string, from Status) (*Task, error) {
 		return nil, err
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if err := s.store.Update(t); err != nil {
 		return nil, err
 	}
@@ -87,6 +99,17 @@ func (s *Service) processTask(id string, from Status) (*Task, error) {
 		return t, fmt.Errorf("process task %q: %w", id, procErr)
 	}
 	return t, nil
+}
+
+func (s *Service) analyze(ctx context.Context, input string) (Result, error) {
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+
+	if processor, ok := s.processor.(ContextProcessor); ok {
+		return processor.ProcessContext(ctx, input)
+	}
+	return s.processor.Process(input)
 }
 
 func (s *Service) startTask(id string, from Status) (*Task, error) {

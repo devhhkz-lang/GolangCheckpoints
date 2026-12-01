@@ -3,6 +3,7 @@
 package task
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -152,6 +153,12 @@ func (e *TransitionError) Unwrap() error {
 // подделку в тестах, например обработчик, который всегда возвращает ошибку.
 type Processor interface {
 	Process(input string) (Result, error)
+}
+
+// ContextProcessor позволяет воркеру отменить выполняющийся анализ.
+type ContextProcessor interface {
+	Processor
+	ProcessContext(ctx context.Context, input string) (Result, error)
 }
 
 // Store — интерфейс хранилища задач. Хранилище можно заменить

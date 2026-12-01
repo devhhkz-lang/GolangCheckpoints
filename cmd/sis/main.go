@@ -41,7 +41,7 @@ func run(inputs []string) error {
 			fmt.Fprintf(os.Stderr, "Отправка %s: %v\n", created.ID, err)
 		}
 	}
-
+	
 	if err := pool.Shutdown(); err != nil {
 		return err
 	}
